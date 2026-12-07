@@ -2,8 +2,8 @@
 
 A Claude plugin that keeps a family from missing school dates. Teachers post
 newsletters, snack lists and concert flyers in Google Classroom; the aim is to read
-them and propose the dates for the family calendar. Today it works only on what you
-share with Claude yourself.
+them and propose the dates for the family calendar. Today it works on what you share
+with Claude yourself. Reading the class directly waits on Google; see below.
 
 It is being built in stages. This repository holds no family data: names, class ids,
 calendar names and keys live in the user's own Claude setup, never here.
@@ -22,22 +22,46 @@ Tell Claude once, in your instructions or memory, your child's first name as the
 school writes it, the class, teacher and grade, which calendar to use and your time
 zone. Otherwise the skill asks.
 
-**Classroom reader probe.** [`probe/`](probe/) is a short Google Apps Script you run
-once to find out whether your Google account can read the class's posts and download
-their attachments. See [`probe/README.md`](probe/README.md).
+## Reading the class directly
+
+Written, and not yet run against a real class.
+
+From 1 February 2027 Google's terms require an AI tool to reach Classroom and Drive
+through Google's own connectors (MCP servers), so that is the only route this
+plugin takes. Google's Drive connector is generally available. Its Classroom
+connector is in Developer Preview and needs an application to Google, and Google
+does not say whether personal accounts are admitted.
+
+- [`docs/google-connectors.md`](docs/google-connectors.md) walks through the setup:
+  your own Google sign-in client, the preview application, the two connectors in
+  Claude, and which permissions to leave unticked.
+- **`connection-check` skill.** Ask Claude whether Classroom is connected. It tests
+  the route step by step and prints a short report of what works.
+- **`class-posts` skill.** Ask Claude what the teacher posted. It lists the posts in
+  the stream and under Classwork, opens their Drive attachments, and hands each post
+  to `school-dates`. It only reads, and it reports a failed read as a failure, never
+  as a quiet week.
+- [`docs/safeguards.md`](docs/safeguards.md) says how class content is handled and
+  what is kept, which is very little.
+
+Without the Classroom connector the plugin still helps: `school-dates` works on a
+screenshot or a file, and with the Drive connector alone Claude can read an
+attachment whose Drive link you paste.
 
 ## What is planned
 
-None of this exists yet.
+1. Run the connection check on a real class and correct the skills by what it finds.
+2. An unattended check: a scheduled session that has only the two Google connectors
+   reads the class, and a separate session with the calendar proposes the entries
+   for approval.
 
-1. A small Apps Script bridge in the parent's own Google account: a private,
-   read-only endpoint for one class's posts and attachments. The Google sign-in
-   never leaves Google.
-2. A reader that opens each attachment and extracts candidate dates, run in a
-   session that has no access to mail, calendars or anything else.
-3. Calendar proposals written by the parent's own Claude session, for approval.
+## Not used: the Apps Script probe
 
-The reader is built only if the probe reports `GO` or `GO, with gaps`.
+[`probe/`](probe/) is a short Google Apps Script from an earlier design, in which a
+script inside the parent's Google account would have fetched posts for Claude.
+Google's terms rule that design out from February 2027, and it was dropped. The
+probe remains as an optional one-off check you run by hand; see
+[`probe/README.md`](probe/README.md).
 
 ## Install
 

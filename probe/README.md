@@ -1,9 +1,19 @@
 # Classroom reader probe
 
-A one-time check, about 20 minutes at a computer. It answers whether the Google
-account that is enrolled in a class can read that class's posts, and download their
-attachments, from Google Apps Script. Everything later in this project depends on
-the answer, so run it before anything else is built.
+An optional one-time check, about 20 minutes at a computer. It answers whether the
+Google account that is enrolled in a class may read that class's posts, and download
+their attachments, through Google's programming interfaces at all: whether the
+school lets an outside account in, where the teachers post, and whether the
+attachments can be downloaded.
+
+Nothing in this project depends on it any more. It was written for a design in
+which a script like this one would fetch posts for Claude. Google's
+[terms for AI tools](https://workspace.google.com/terms/ai-tools) rule that design
+out from 1 February 2027, and the plugin now reads the class through Google's own
+connectors; see [`docs/google-connectors.md`](../docs/google-connectors.md). Run the
+probe only if you want an early answer about the school's side, for example while
+you wait for Google's preview. Run it by hand, once. Do not connect Claude or any
+other AI tool to a script like this.
 
 The probe only reads. It changes nothing and sends nothing outside Google. The one thing
 it writes is its report, to the execution log of your own Apps Script project.
@@ -77,7 +87,7 @@ The line that starts with `RESULT` is the verdict.
 
 | `RESULT` | Meaning |
 | --- | --- |
-| `GO` | Posts are readable and attachments download. The reader can be built. |
+| `GO` | Posts are readable and attachments download. Nothing on the school's side stands in the way. |
 | `GO, with gaps` | Posts are readable; some attachments did not download, or one kind of post could not be listed. The `GET` and `LIST` lines say which and why. |
 | `PARTIAL` | Posts are readable, attachments are not (or there were none to test). Posts can still be listed with links to open by hand. |
 | `UNCLEAR` | The class is visible but no posts were found in it. |
@@ -92,8 +102,7 @@ Other lines worth a look:
   120 `POST` and `ATTACH` lines are printed; every post is still counted in
   `SUMMARY`.
 - `SUMMARY file types` shows what the attachments are: PDFs, photos, Google Docs.
-- `SUMMARY posters` lists the Google user ids that posted, which later become the
-  list of trusted teachers.
+- `SUMMARY posters` lists the Google user ids that posted.
 - `SUMMARY report lines above this one` is the number of lines the report had up to
   that point. If your copy has fewer, part of it was cut off.
 
