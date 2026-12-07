@@ -5,8 +5,8 @@ account that is enrolled in a class can read that class's posts, and download th
 attachments, from Google Apps Script. Everything later in this project depends on
 the answer, so run it before anything else is built.
 
-The probe only reads. It stores nothing, changes nothing and sends nothing anywhere.
-Its report is written to the execution log of your own Apps Script project.
+The probe only reads. It changes nothing and sends nothing outside Google. The one thing
+it writes is its report, to the execution log of your own Apps Script project.
 
 ## Before you start
 
@@ -17,10 +17,12 @@ Its report is written to the execution log of your own Apps Script project.
 
 ## Steps
 
-1. Go to <https://script.google.com> and choose **New project**. Name it
-   `classroom-probe`.
+1. Go to <https://script.google.com> and choose **New project**. Click the name
+   **Untitled project** at the top and rename it to `classroom-probe`.
 2. In the left sidebar next to **Services**, click **+**. Choose **Google Classroom
-   API** and click **Add**. Do the same again for **Drive API**.
+   API** and click **Add**. Do the same again for **Drive API**. If Google asks you
+   to accept terms of service for Google APIs or Google Cloud, accept them: the
+   script cannot call Classroom or Drive otherwise.
 3. Click the gear icon, **Project Settings**, and tick **Show "appsscript.json"
    manifest file in editor**.
 4. Back in the **Editor**, open `appsscript.json` and replace everything in it with
@@ -29,44 +31,80 @@ Its report is written to the execution log of your own Apps Script project.
    [`Code.gs`](Code.gs) from this folder. Save.
 6. In the toolbar, pick the function **probe** and click **Run**.
 7. Google asks for permission the first time:
+   - In the box **Authorization required**, click **Review permissions**.
    - Choose the account.
    - On "Google hasn't verified this app", click **Advanced**, then
      **Go to classroom-probe (unsafe)**. The app is your own script; the warning
-     appears for every personal script that reads Drive.
-   - Review the list. Every permission is read-only: see your classes, their
-     announcements, materials and coursework, and see and download your Drive files.
-     Tick every box if boxes are shown, then **Allow**.
+     appears for every personal script that asks for Classroom or Drive access.
+   - Review the list. It has six entries, worded roughly like this:
+     - View your Google Classroom classes
+     - View announcements in Google Classroom
+     - See all classwork materials for your Google Classroom classes
+     - View your course work and grades in Google Classroom
+     - See and download all your Google Drive files
+     - Connect to an external service
+
+     The first five only read. The last one is how the script reaches Google
+     Drive; it contacts nothing else. Tick **Select all**, or every box, if boxes
+     are shown, then **Continue** or **Allow**. With a box left unticked the
+     run stops and Google asks again.
 8. When the run ends, copy the **Execution log** from the line
-   `----- copy from here -----` to the line `----- to here -----`.
+   `----- copy from here -----` to the line `----- to here -----` and paste it into
+   your own Claude session. Copying more than that does no harm. The report names
+   your class and carries Google ids for the class, its posts, its files and the
+   people who posted, so never put it in an issue, a pull request or anywhere else
+   public.
 
 If Google shows **"This app is blocked"** with no Advanced link, or anything else
 that does not match these steps, note the exact wording. That is a result too.
 
+## If something goes wrong
+
+- **The permission window opens again, or the log stops after a `SCOPES` or `NEXT`
+  line.** A box was left unticked. Tick every box, continue, and click **Run** again
+  if the run does not restart by itself. If Google does not ask again, or the
+  verdict ends in `CAUTION`, remove `classroom-probe` at
+  <https://myaccount.google.com/connections> and run again.
+- **A line says an API "has not been used in project ... or it is disabled".**
+  Google needs a minute or two after step 2. Wait two minutes and click **Run**
+  again. If it still says so, repeat step 2.
+- **The log is awkward to select.** Click **Executions** in the left sidebar and
+  open the newest run; it shows the same lines.
+
 ## Reading the report
 
-The last line is the verdict.
+The line that starts with `RESULT` is the verdict.
 
 | `RESULT` | Meaning |
 | --- | --- |
 | `GO` | Posts are readable and attachments download. The reader can be built. |
-| `GO, with gaps` | Posts are readable; some attachments did not download. The `GET` lines say which and why. |
+| `GO, with gaps` | Posts are readable; some attachments did not download, or one kind of post could not be listed. The `GET` and `LIST` lines say which and why. |
 | `PARTIAL` | Posts are readable, attachments are not (or there were none to test). Posts can still be listed with links to open by hand. |
-| `UNCLEAR` | The class is visible but has no posts to read. |
-| `NO-GO` | The class list or the posts could not be read. The `CLASSES` or `LIST` line gives Google's reason. |
+| `UNCLEAR` | The class is visible but no posts were found in it. |
+| `NO-GO` | The class list or the posts could not be read, or no class is visible. The `CLASSES` or `LIST` lines give Google's reason. |
+| `STOPPED` | A permission was not granted, so nothing was tested. See "If something goes wrong". |
+| `ERROR` | The probe itself failed. Send the whole log. |
 
 Other lines worth a look:
 
 - `POST` lines show where the teachers post (announcement, material or coursework)
-  and whether a post's content is in its text or only in its attachments.
+  and whether a post's content is in its text or only in its attachments. At most
+  120 `POST` and `ATTACH` lines are printed; every post is still counted in
+  `SUMMARY`.
 - `SUMMARY file types` shows what the attachments are: PDFs, photos, Google Docs.
 - `SUMMARY posters` lists the Google user ids that posted, which later become the
   list of trusted teachers.
+- `SUMMARY report lines above this one` is the number of lines the report had up to
+  that point. If your copy has fewer, part of it was cut off.
 
-The report includes the first 60 characters of each post and the attachment titles.
-Set `SHOW_TEXT` to `false` at the top of `Code.gs` to leave post text out.
+The report includes the class name, the first 60 characters of each post and the
+attachment titles. Set `SHOW_TEXT` to `false` at the top of `Code.gs` to leave post
+text out.
 
 ## Afterwards
 
-The script keeps its permission until you remove it. To remove it, delete the
-project at script.google.com and remove `classroom-probe` under
-**Google Account > Security > Your connections to third-party apps and services**.
+The script keeps its permission until you remove it, and the project keeps the log
+of the run for some days. To remove both, delete the project at script.google.com,
+then open <https://myaccount.google.com/connections> (your Google Account's
+third-party apps and services), choose `classroom-probe`, and select **See
+details**, then **Remove access**.

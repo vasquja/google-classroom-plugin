@@ -4,16 +4,17 @@
  * Answers one question in one run: can the Google account that is enrolled in a
  * class read that class's posts, and download their attachments, from Apps Script?
  *
- * It only reads. It stores nothing, changes nothing and sends nothing anywhere.
- * The report is written to this project's execution log for you to copy.
+ * It only reads. It changes nothing and sends nothing outside Google. The one thing it
+ * writes is its report, to this project's execution log, for you to copy.
  *
  * Setup, and how to read the report: probe/README.md in the repository.
  */
 
-var PROBE_VERSION = 1;
+var PROBE_VERSION = 2;
 
 var MAX_COURSES = 5;                        // classes to look at
 var MAX_POSTS = 20;                         // newest posts per kind, per class
+var MAX_DETAIL_LINES = 120;                 // POST and ATTACH lines printed; further posts are only counted
 var MAX_FILES_CHECKED = 12;                 // attachments whose details are fetched
 var MAX_FILES_DOWNLOADED = 4;               // attachments actually downloaded
 var MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024;  // larger files: first megabyte only
@@ -22,68 +23,131 @@ var SHOW_TEXT = true;                       // false: leave post text out of the
 var DRIVE = 'https://www.googleapis.com/drive/v3/files/';
 var NATIVE = 'application/vnd.google-apps.';
 var EXPORTABLE = ['document', 'spreadsheet', 'presentation', 'drawing'];
+var SCOPES = [                              // keep identical to oauthScopes in appsscript.json
+  'https://www.googleapis.com/auth/classroom.courses.readonly',
+  'https://www.googleapis.com/auth/classroom.announcements.readonly',
+  'https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly',
+  'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/script.external_request'
+];
+var LOGGED = 0;                             // report lines written so far
 
 /** Run this one. */
 function probe() {
   var s = {
     classes: 0, posts: { announcement: 0, material: 0, coursework: 0 },
-    listErrors: 0, withFiles: 0, filesLittleText: 0,
+    listOk: 0, listErrors: 0, withFiles: 0, filesLittleText: 0,
+    detailLines: 0, detailFull: false, detailHidden: 0, scopeNote: '',
     kinds: {}, mimes: {}, posters: {}, files: [], tried: 0, worked: 0
   };
+  LOGGED = 0;
   log_('----- copy from here -----');
   log_('PROBE v' + PROBE_VERSION + ' at ' + new Date().toISOString());
 
-  checkScopes_();
+  if (!checkScopes_(s)) {
+    return finish_(s, 'STOPPED: not every permission was granted (see SCOPES line). Remove classroom-probe at ' +
+      'https://myaccount.google.com/connections, run again and tick every box.');
+  }
 
+  var verdict;
+  try {
+    verdict = run_(s);
+  } catch (e) {
+    verdict = 'ERROR: the probe itself failed: ' + err_(e) + ' @ ' + clip_(e && e.stack, 200);
+  }
+  return finish_(s, verdict + s.scopeNote);
+}
+
+function run_(s) {
   var courses = listCourses_();
   if (!courses) {
-    return finish_(s, 'NO-GO: the class list could not be read (see CLASSES line).');
+    return 'NO-GO: the class list could not be read (see CLASSES lines).';
   }
   s.classes = courses.length;
   if (courses.length === 0) {
-    return finish_(s, 'NO-GO: this account sees no active classes. Is it the account that joined the class?');
+    return 'NO-GO: this account sees no classes. Is it the account that joined the class?';
   }
-
   for (var i = 0; i < courses.length; i++) {
-    readCourse_(courses[i], s);
+    readCourse_(courses[i], i + 1, s);
   }
-
   checkFiles_(s);
+  return verdict_(s);
+}
 
+function verdict_(s) {
   var total = s.posts.announcement + s.posts.material + s.posts.coursework;
-  if (total === 0 && s.listErrors > 0) {
-    return finish_(s, 'NO-GO: classes are listed but no posts could be read (see LIST lines).');
+  var lists = s.listErrors > 0
+    ? ' ' + s.listErrors + ' of ' + (s.listErrors + s.listOk) + ' post lists FAILED (see LIST lines).'
+    : '';
+  if (s.listOk === 0) {
+    return 'NO-GO: classes are listed but no post list could be read (see LIST lines).';
   }
   if (total === 0) {
-    return finish_(s, 'UNCLEAR: classes are listed but they have no posts to read.');
+    return 'UNCLEAR: the post lists that could be read are empty.' + lists;
   }
   if (s.files.length === 0) {
-    return finish_(s, 'PARTIAL: posts are readable; no file attachments were found to test.');
+    return 'PARTIAL: posts are readable; no file attachments were found to test.' + lists;
   }
   if (s.tried === 0) {
-    return finish_(s, 'PARTIAL: posts are readable; no attachment could be opened for download (see FILE lines).');
+    return 'PARTIAL: posts are readable; no attachment could be tested for download (see FILE and GET lines).' + lists;
   }
   if (s.worked === 0) {
-    return finish_(s, 'PARTIAL: posts are readable; attachments could NOT be downloaded (see GET lines).');
+    return 'PARTIAL: posts are readable; attachments could NOT be downloaded (see GET lines).' + lists;
   }
-  if (s.worked < s.tried) {
-    return finish_(s, 'GO, with gaps: posts are readable and ' + s.worked + ' of ' + s.tried + ' attachments downloaded.');
+  if (s.worked < s.tried || s.listErrors > 0) {
+    return 'GO, with gaps: posts are readable and ' + s.worked + ' of ' + s.tried + ' attachments downloaded.' + lists;
   }
-  return finish_(s, 'GO: posts are readable and attachments download.');
+  return 'GO: posts are readable and attachments download.';
 }
 
 // --- steps -------------------------------------------------------------------
 
-function checkScopes_() {
-  try {
-    if (typeof ScriptApp.requireAllScopes !== 'function') {
-      log_('SCOPES not checked (this runtime has no requireAllScopes)');
-      return;
-    }
+/** Returns false only when a permission is known to be missing and Google cannot be made to ask again. */
+function checkScopes_(s) {
+  var missing = missingScopes_();
+  var lacks = missing && missing.length ? missing.join(', ') : '';
+  if (lacks) {
+    log_('SCOPES MISSING: ' + lacks);
+    log_('NEXT: if Google asks for permission again now, tick every box, then click Run again.');
+  }
+  if (ScriptApp.requireAllScopes) {
+    // Not caught, on purpose. With a permission missing, this call ends the run and makes
+    // Google show its permission window again; catching the error would hide that window.
     ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
-    log_('SCOPES ok: every requested permission was granted');
+    if (lacks) {
+      s.scopeNote = ' CAUTION: the granted list lacks ' + lacks + ' (see SCOPES lines).';
+      log_('SCOPES unclear: Google let the run continue although the granted list lacks ' + lacks);
+    } else {
+      log_(missing ? 'SCOPES ok: all ' + SCOPES.length + ' permissions granted'
+                   : 'SCOPES ok (requireAllScopes passed; the granted list could not be read)');
+    }
+    return true;
+  }
+  if (lacks) {
+    return false;
+  }
+  log_(missing ? 'SCOPES ok: all ' + SCOPES.length + ' permissions granted'
+               : 'SCOPES not checked (this runtime cannot report them)');
+  return true;
+}
+
+/** Short names of the permissions that were not granted; null when that cannot be told. */
+function missingScopes_() {
+  try {
+    if (!ScriptApp.getAuthorizationInfo) { return null; }
+    var info = ScriptApp.getAuthorizationInfo(ScriptApp.AuthMode.FULL);
+    var granted = info && info.getAuthorizedScopes ? info.getAuthorizedScopes() : null;
+    if (!granted) { return null; }
+    var missing = [];
+    for (var i = 0; i < SCOPES.length; i++) {
+      if (granted.indexOf(SCOPES[i]) < 0) { missing.push(SCOPES[i].replace(/^.*\/auth\//, '')); }
+    }
+    // None of ours in the list: the list is not in the form we expect, so do not trust it.
+    return missing.length === SCOPES.length ? null : missing;
   } catch (e) {
-    log_('SCOPES PROBLEM: ' + err_(e) + ' (run again and tick every permission box)');
+    log_('SCOPES could not be read: ' + err_(e));
+    return null;
   }
 }
 
@@ -94,30 +158,30 @@ function listCourses_() {
   }
   var attempts = [
     { label: 'as student', args: { studentId: 'me', courseStates: ['ACTIVE'], pageSize: MAX_COURSES } },
-    { label: 'any role', args: { courseStates: ['ACTIVE'], pageSize: MAX_COURSES } }
+    { label: 'any role', args: { courseStates: ['ACTIVE'], pageSize: MAX_COURSES } },
+    { label: 'any role, any state', args: { pageSize: MAX_COURSES } }
   ];
   var lastError = null;
   for (var a = 0; a < attempts.length; a++) {
     try {
       var resp = Classroom.Courses.list(attempts[a].args);
       var courses = (resp && resp.courses) || [];
-      log_('CLASSES ok (' + attempts[a].label + '): ' + courses.length);
+      log_('CLASSES ok (' + attempts[a].label + '): ' + courses.length +
+        (resp && resp.nextPageToken ? ' (more exist; only the ' + MAX_COURSES + ' newest are read)' : ''));
       if (courses.length > 0 || a === attempts.length - 1) {
-        for (var i = 0; i < courses.length; i++) {
-          log_('CLASS ' + (i + 1) + ' "' + clip_(courses[i].name, 60) + '" id=' + courses[i].id +
-            ' state=' + courses[i].courseState + ' owner=' + courses[i].ownerId);
-        }
         return courses;
       }
     } catch (e) {
       lastError = e;
-      log_('CLASSES FAILED (' + attempts[a].label + '): ' + err_(e));
+      log_('CLASSES FAILED (' + attempts[a].label + '): ' + err_(e) + hint_(err_(e)));
     }
   }
   return lastError ? null : [];
 }
 
-function readCourse_(course, s) {
+function readCourse_(course, n, s) {
+  log_('CLASS ' + n + ' "' + clip_(course.name, 60) + '" id=' + course.id +
+    ' state=' + course.courseState + ' owner=' + course.ownerId);
   var kinds = [
     { key: 'announcement', field: 'announcements',
       list: function (id, args) { return Classroom.Courses.Announcements.list(id, args); } },
@@ -132,10 +196,11 @@ function readCourse_(course, s) {
     try {
       var resp = kind.list(course.id, { pageSize: MAX_POSTS, orderBy: 'updateTime desc' });
       items = (resp && resp[kind.field]) || [];
+      s.listOk++;
       log_('LIST ' + kind.key + ' ok: ' + items.length + (resp && resp.nextPageToken ? ' (more exist)' : ''));
     } catch (e) {
       s.listErrors++;
-      log_('LIST ' + kind.key + ' FAILED: ' + err_(e));
+      log_('LIST ' + kind.key + ' FAILED: ' + err_(e) + hint_(err_(e)));
       continue;
     }
     s.posts[kind.key] += items.length;
@@ -188,6 +253,14 @@ function readPost_(kindKey, post, s) {
     line += ' due=' + post.dueDate.year + '-' + post.dueDate.month + '-' + post.dueDate.day + ' (UTC)';
   }
   if (SHOW_TEXT) { line += ' | ' + clip_(text, 60); }
+
+  // Keep the report short enough to copy: past the limit, posts are counted but not printed.
+  if (s.detailFull || s.detailLines + 1 + attachLines.length > MAX_DETAIL_LINES) {
+    s.detailFull = true;
+    s.detailHidden++;
+    return;
+  }
+  s.detailLines += 1 + attachLines.length;
   log_(line);
   for (var a = 0; a < attachLines.length; a++) { log_(attachLines[a]); }
 }
@@ -202,12 +275,17 @@ function checkFiles_(s) {
   }
   s.files = unique;
 
+  // Only files that can be fetched compete for the download slots.
   var checked = [];
   for (var c = 0; c < unique.length && c < MAX_FILES_CHECKED; c++) {
     var meta = fileDetails_(unique[c].id);
-    if (meta) {
-      bump_(s.mimes, meta.mimeType || 'unknown');
+    if (!meta) { continue; }
+    bump_(s.mimes, meta.mimeType || 'unknown');
+    if (how_(meta)) {
       checked.push(meta);
+    } else {
+      log_('GET "' + clip_(meta.name, 50) + '" skipped: a ' + String(meta.mimeType).substring(NATIVE.length) +
+        ' is not a downloadable file');
     }
   }
 
@@ -225,23 +303,31 @@ function checkFiles_(s) {
   }
 }
 
+/** 'export' for Google Docs, Sheets, Slides and Drawings; 'download' for ordinary files; '' when neither works. */
+function how_(meta) {
+  var type = String(meta.mimeType || '');
+  if (type.indexOf(NATIVE) !== 0) { return 'download'; }
+  return EXPORTABLE.indexOf(type.substring(NATIVE.length)) >= 0 ? 'export' : '';
+}
+
 function fileDetails_(id) {
   var fields = 'id,name,mimeType,size,modifiedTime,md5Checksum,capabilities(canDownload),shortcutDetails(targetId,targetMimeType)';
   var meta = null;
   for (var hop = 0; hop < 2; hop++) {
     var resp;
+    var code;
     try {
       resp = driveGet_(encodeURIComponent(id) + '?supportsAllDrives=true&fields=' + encodeURIComponent(fields), null);
+      code = resp.getResponseCode();
+      if (code === 200) { meta = JSON.parse(resp.getContentText()); }
     } catch (e) {
-      log_('FILE id=' + id + ' FAILED: ' + err_(e));
+      log_('FILE id=' + id + ' FAILED: ' + err_(e) + hint_(err_(e)));
       return null;
     }
-    var code = resp.getResponseCode();
     if (code !== 200) {
       log_('FILE id=' + id + ' http=' + code + ' ' + apiError_(resp));
       return null;
     }
-    meta = JSON.parse(resp.getContentText());
     if (meta.mimeType === NATIVE + 'shortcut' && meta.shortcutDetails && meta.shortcutDetails.targetId && hop === 0) {
       id = meta.shortcutDetails.targetId;   // follow a shortcut once
       continue;
@@ -258,12 +344,7 @@ function download_(meta, s) {
   var path;
   var headers = null;
   var how;
-  if (meta.mimeType.indexOf(NATIVE) === 0) {
-    var subtype = meta.mimeType.substring(NATIVE.length);
-    if (EXPORTABLE.indexOf(subtype) < 0) {
-      log_('GET "' + clip_(meta.name, 50) + '" skipped: a ' + subtype + ' is not a downloadable file');
-      return;
-    }
+  if (how_(meta) === 'export') {
     path = encodeURIComponent(meta.id) + '/export?mimeType=' + encodeURIComponent('application/pdf');
     how = 'export to PDF';
   } else {
@@ -279,16 +360,14 @@ function download_(meta, s) {
   try {
     resp = driveGet_(path, headers);
   } catch (e) {
-    log_('GET "' + clip_(meta.name, 50) + '" (' + how + ') FAILED: ' + err_(e));
+    log_('GET "' + clip_(meta.name, 50) + '" (' + how + ') FAILED: ' + err_(e) + hint_(err_(e)));
     return;
   }
   var code = resp.getResponseCode();
   if (code === 200 || code === 206) {
     s.worked++;
-    var responseHeaders = resp.getHeaders() || {};
     log_('GET "' + clip_(meta.name, 50) + '" (' + how + ') http=' + code +
-      ' bytes=' + resp.getContent().length +
-      ' as=' + (responseHeaders['Content-Type'] || responseHeaders['content-type'] || '?'));
+      ' bytes=' + resp.getContent().length + ' as=' + (header_(resp, 'content-type') || '?'));
   } else {
     log_('GET "' + clip_(meta.name, 50) + '" (' + how + ') http=' + code + ' ' + apiError_(resp));
   }
@@ -297,13 +376,17 @@ function download_(meta, s) {
 function finish_(s, verdict) {
   log_('SUMMARY classes=' + s.classes + ' announcements=' + s.posts.announcement +
     ' materials=' + s.posts.material + ' coursework=' + s.posts.coursework +
-    ' listErrors=' + s.listErrors);
+    ' listsOk=' + s.listOk + ' listErrors=' + s.listErrors);
   log_('SUMMARY posts with file attachments=' + s.withFiles +
     ', of those with little or no text=' + s.filesLittleText);
   log_('SUMMARY attachment kinds: ' + pairs_(s.kinds));
   log_('SUMMARY file types: ' + pairs_(s.mimes));
   log_('SUMMARY posters: ' + pairs_(s.posters));
   log_('SUMMARY downloads tried=' + s.tried + ' worked=' + s.worked);
+  if (s.detailHidden > 0) {
+    log_('SUMMARY posts counted but not printed=' + s.detailHidden + ' (limit of ' + MAX_DETAIL_LINES + ' detail lines)');
+  }
+  log_('SUMMARY report lines above this one=' + LOGGED);
   log_('RESULT ' + verdict);
   log_('----- to here -----');
   return verdict;
@@ -319,16 +402,36 @@ function driveGet_(path, extraHeaders) {
   return UrlFetchApp.fetch(DRIVE + path, { method: 'get', headers: headers, muteHttpExceptions: true });
 }
 
+/** Response header by name, whatever its capitalisation. */
+function header_(resp, lowerName) {
+  var all = resp.getHeaders() || {};
+  for (var key in all) {
+    if (String(key).toLowerCase() === lowerName) { return all[key]; }
+  }
+  return '';
+}
+
 function apiError_(resp) {
   try {
     var body = JSON.parse(resp.getContentText());
     var e = body && body.error;
     if (!e) { return ''; }
     var reason = (e.errors && e.errors[0] && e.errors[0].reason) || e.status || '';
-    return 'reason=' + reason + ' message=' + clip_(e.message, 160);
+    return 'reason=' + reason + ' message=' + clip_(e.message, 160) + hint_(reason + ' ' + e.message);
   } catch (x) {
     return 'body=' + clip_(resp.getContentText(), 120);
   }
+}
+
+/** What to do about the two setup mistakes Google reports in its own words. */
+function hint_(text) {
+  if (/accessNotConfigured|SERVICE_DISABLED|has not been used in project/i.test(text)) {
+    return ' HINT: this API is not switched on for the script. Editor > Services (+), add it, wait two minutes, run again.';
+  }
+  if (/ACCESS_TOKEN_SCOPE_INSUFFICIENT|insufficient authentication scopes|do not have permission to call/i.test(text)) {
+    return ' HINT: a permission is missing (see SCOPES line).';
+  }
+  return '';
 }
 
 function err_(e) {
@@ -361,5 +464,6 @@ function pairs_(map) {
 }
 
 function log_(line) {
+  LOGGED++;
   console.log(line);
 }

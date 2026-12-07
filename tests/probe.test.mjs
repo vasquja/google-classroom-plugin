@@ -8,18 +8,26 @@ import assert from 'node:assert/strict';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const code = readFileSync(join(here, '..', 'probe', 'Code.gs'), 'utf8');
+const manifest = JSON.parse(readFileSync(join(here, '..', 'probe', 'appsscript.json'), 'utf8'));
 
 const PDF = 'application/pdf';
 const DOC = 'application/vnd.google-apps.document';
 const JPG = 'image/jpeg';
 
-function response(status, body, contentType) {
+// What the real APIs accept, copied from Google's discovery documents (Classroom v1, Drive v3).
+// The fakes refuse anything else, so a misspelt parameter or field fails here and not in the browser.
+const COURSES_LIST_PARAMS = ['courseStates', 'pageSize', 'pageToken', 'studentId', 'teacherId'];
+const POSTS_LIST_PARAMS = ['orderBy', 'pageSize', 'pageToken'];
+const DRIVE_FIELDS = 'id,name,mimeType,size,modifiedTime,md5Checksum,capabilities(canDownload),shortcutDetails(targetId,targetMimeType)';
+const DRIVE_PARAMS = { details: ['fields', 'supportsAllDrives'], media: ['alt', 'supportsAllDrives'], export: ['mimeType'] };
+
+function response(status, body, contentType, headerName) {
   const bytes = typeof body === 'string' ? Buffer.from(body) : body;
   return {
     getResponseCode: () => status,
     getContentText: () => bytes.toString('utf8'),
     getContent: () => Array.from(bytes),
-    getHeaders: () => ({ 'Content-Type': contentType || 'application/json' }),
+    getHeaders: () => ({ [headerName || 'Content-Type']: contentType || 'application/json' }),
   };
 }
 
@@ -27,19 +35,31 @@ function apiError(status, reason, message) {
   return response(status, JSON.stringify({ error: { code: status, message, errors: [{ reason }] } }));
 }
 
+function onlyKnown(names, allowed, what) {
+  for (const name of names) assert.ok(allowed.includes(name), `${what}: unknown parameter ${name}`);
+}
+
 /**
  * world.files: id -> { name, mimeType, size, canDownload, status }   (status: http code for the details call)
  * world.posts: { announcement: [], material: [], coursework: [] }     or a thrown error per kind
+ * world.postsByCourse: course id -> the same, for worlds with several classes
+ * world.granted: scopes the fake account granted (default: all in the manifest); null = cannot be read
  */
-function run(world) {
+function run(world, source) {
   const lines = [];
   const fetches = [];
+  const calls = [];
+  const granted = world.granted === undefined ? manifest.oauthScopes : world.granted;
   const sandbox = {
     console: { log: (line) => lines.push(String(line)) },
     ScriptApp: {
       AuthMode: { FULL: 'FULL' },
       getOAuthToken: () => 'test-token',
-      requireAllScopes: world.requireAllScopes === undefined ? () => {} : world.requireAllScopes,
+      requireAllScopes: world.requireAllScopes === undefined ? () => {} : world.requireAllScopes,   // null: not in this runtime
+      getAuthorizationInfo: (mode) => {
+        assert.equal(mode, 'FULL');
+        return { getAuthorizedScopes: () => granted };
+      },
     },
     UrlFetchApp: {
       fetch(url, options) {
@@ -49,21 +69,31 @@ function run(world) {
         const m = /^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/([^/?]+)(\/export)?\?(.*)$/.exec(url);
         assert.ok(m, 'unexpected URL ' + url);
         const file = world.files[decodeURIComponent(m[1])];
-        if (!file) return apiError(404, 'notFound', 'File not found.');
         const query = new URLSearchParams(m[3]);
         if (m[2]) {                                   // export
+          onlyKnown([...query.keys()], DRIVE_PARAMS.export, 'files.export');
           assert.equal(query.get('mimeType'), PDF);
+          if (!file) return apiError(404, 'notFound', 'File not found.');
           if (file.exportFails) return apiError(403, 'cannotExportFile', 'This file cannot be exported.');
-          return response(200, Buffer.alloc(2048, 1), PDF);
+          return response(200, Buffer.alloc(2048, 1), PDF, world.headerName);
         }
         if (query.get('alt') === 'media') {           // download
+          onlyKnown([...query.keys()], DRIVE_PARAMS.media, 'files.get media');
+          if (!file) return apiError(404, 'notFound', 'File not found.');
           if (file.canDownload === false) return apiError(403, 'cannotDownloadFile', 'Download is disabled.');
           const ranged = options.headers.Range !== undefined;
-          return response(ranged ? 206 : 200, Buffer.alloc(ranged ? 1048576 : 4096, 2), file.mimeType);
+          if (ranged) assert.equal(options.headers.Range, 'bytes=0-1048575');
+          return response(ranged ? 206 : 200, Buffer.alloc(ranged ? 1048576 : 4096, 2), file.mimeType, world.headerName);
         }
-        if (file.status && file.status !== 200) return apiError(file.status, 'notFound', 'File not found.');
-        assert.ok(query.get('fields').includes('capabilities(canDownload)'));
+        onlyKnown([...query.keys()], DRIVE_PARAMS.details, 'files.get');
+        assert.equal(query.get('fields'), DRIVE_FIELDS);
         assert.equal(query.get('supportsAllDrives'), 'true');
+        if (world.driveOff) {
+          return apiError(403, 'accessNotConfigured', 'Drive API has not been used in project 1 before or it is disabled.');
+        }
+        if (!file) return apiError(404, 'notFound', 'File not found.');
+        if (file.status && file.status !== 200) return apiError(file.status, 'notFound', 'File not found.');
+        if (file.body !== undefined) return response(200, file.body, 'text/html');
         return response(200, JSON.stringify({
           id: decodeURIComponent(m[1]), name: file.name, mimeType: file.mimeType, size: file.size,
           modifiedTime: '2026-01-02T03:04:05.000Z',
@@ -76,17 +106,24 @@ function run(world) {
   if (!world.noClassroom) {
     const lister = (kind, field) => ({
       list(courseId, args) {
+        calls.push({ kind, courseId, args });
+        onlyKnown(Object.keys(args), POSTS_LIST_PARAMS, kind + '.list');
         assert.equal(args.orderBy, 'updateTime desc');
-        const posts = world.posts[kind];
+        assert.equal(args.pageSize, 20);
+        const posts = (world.postsByCourse ? world.postsByCourse[courseId] : world.posts)[kind];
         if (posts instanceof Error) throw posts;
-        return { [field]: posts };
+        return { [field]: posts, nextPageToken: world.morePosts ? 'next' : undefined };
       },
     });
     sandbox.Classroom = {
       Courses: {
         list(args) {
+          calls.push({ kind: 'courses', args });
+          onlyKnown(Object.keys(args), COURSES_LIST_PARAMS, 'courses.list');
+          if (args.courseStates !== undefined) assert.deepEqual([...args.courseStates], ['ACTIVE']);
           if (world.coursesError) throw world.coursesError;
           if (args.studentId === 'me' && world.onlyWithoutStudentId) return {};
+          if (args.courseStates !== undefined && world.onlyArchived) return {};
           return { courses: world.courses };
         },
         Announcements: lister('announcement', 'announcements'),
@@ -96,9 +133,15 @@ function run(world) {
     };
   }
   vm.createContext(sandbox);
-  vm.runInContext(code, sandbox, { filename: 'Code.gs' });
-  const verdict = vm.runInContext('probe()', sandbox);
-  return { lines, fetches, verdict, text: lines.join('\n') };
+  vm.runInContext(source || code, sandbox, { filename: 'Code.gs' });
+  let verdict;
+  let thrown;
+  try {
+    verdict = vm.runInContext('probe()', sandbox);
+  } catch (e) {
+    thrown = e;
+  }
+  return { lines, fetches, calls, verdict, thrown, text: lines.join('\n') };
 }
 
 const course = { id: '111', name: 'Sample Class', courseState: 'ACTIVE', ownerId: '900' };
@@ -106,6 +149,12 @@ const file = (id, title) => ({ driveFile: { driveFile: { id, title }, shareMode:
 const post = (id, updateTime, extra) => ({
   id, creationTime: updateTime, updateTime, creatorUserId: '900', state: 'PUBLISHED', ...extra,
 });
+const noPosts = { announcement: [], material: [], coursework: [] };
+const onePdf = {
+  courses: [course],
+  posts: { announcement: [post('a1', '2026-01-05T10:00:00Z', { text: 'Flyer', materials: [file('f1', 'Flyer.pdf')] })], material: [], coursework: [] },
+  files: { f1: { name: 'Flyer.pdf', mimeType: PDF, size: '10' } },
+};
 
 const tests = {
   'reads posts and downloads one file of each type'() {
@@ -130,7 +179,7 @@ const tests = {
         'f-doc': { name: 'Newsletter', mimeType: DOC },
       },
     });
-    assert.match(r.text, /SCOPES ok/);
+    assert.match(r.text, /SCOPES ok: all 6 permissions granted/);
     assert.match(r.text, /CLASSES ok \(as student\): 1/);
     assert.match(r.text, /LIST announcement ok: 4/);
     assert.match(r.text, /LIST material ok: 1/);
@@ -147,6 +196,14 @@ const tests = {
     assert.equal(r.lines.at(-1), '----- to here -----');
     // the same file attached to two posts is checked once
     assert.equal(r.fetches.filter((f) => f.url.includes('f-pdf') && f.url.includes('fields=')).length, 1);
+    // the class list is asked for the way the API documents it
+    assert.deepEqual({ ...r.calls[0].args, courseStates: [...r.calls[0].args.courseStates] },
+      { studentId: 'me', courseStates: ['ACTIVE'], pageSize: 5 });
+    // the report states its own length, so a cut-off paste can be noticed
+    const countLine = r.lines.findIndex((l) => l.startsWith('SUMMARY report lines above this one='));
+    assert.equal(r.lines[countLine], 'SUMMARY report lines above this one=' + countLine);
+    assert.equal(countLine, r.lines.length - 3);
+    assert.ok(r.lines.every((l) => l.length <= 450), 'a report line is longer than 450 characters');
   },
 
   'says what to do when the Classroom service is missing'() {
@@ -161,11 +218,28 @@ const tests = {
     assert.match(r.verdict, /^NO-GO/);
   },
 
+  'says how to switch an API on when Google reports it is off'() {
+    const off = run({ coursesError: new Error('API call to classroom.courses.list failed with error: Google Classroom API has not been used in project 1 before or it is disabled.'), courses: [], posts: {}, files: {} });
+    assert.match(off.text, /CLASSES FAILED \(as student\): .* HINT: this API is not switched on/);
+    const drive = run({ ...onePdf, driveOff: true });
+    assert.match(drive.text, /FILE id=f1 http=403 reason=accessNotConfigured .* HINT: this API is not switched on/);
+    assert.match(drive.verdict, /^PARTIAL: posts are readable; no attachment could be tested for download/);
+  },
+
   'falls back to listing without the student filter'() {
-    const r = run({ onlyWithoutStudentId: true, courses: [course], posts: { announcement: [], material: [], coursework: [] }, files: {} });
+    const r = run({ onlyWithoutStudentId: true, courses: [course], posts: noPosts, files: {} });
     assert.match(r.text, /CLASSES ok \(as student\): 0/);
     assert.match(r.text, /CLASSES ok \(any role\): 1/);
     assert.match(r.verdict, /^UNCLEAR/);
+  },
+
+  'finds a class that is no longer active'() {
+    const r = run({ onlyArchived: true, courses: [{ ...course, courseState: 'ARCHIVED' }], posts: noPosts, files: {} });
+    assert.match(r.text, /CLASSES ok \(any role\): 0/);
+    assert.match(r.text, /CLASSES ok \(any role, any state\): 1/);
+    assert.match(r.text, /CLASS 1 "Sample Class" id=111 state=ARCHIVED/);
+    const none = run({ courses: [], posts: noPosts, files: {} });
+    assert.match(none.verdict, /^NO-GO: this account sees no classes/);
   },
 
   'posts readable but downloads blocked is PARTIAL'() {
@@ -187,6 +261,46 @@ const tests = {
     assert.match(r.text, /GET "Flyer\.pdf" \(download\) http=403 reason=cannotDownloadFile/);
     assert.match(r.text, /SUMMARY downloads tried=1 worked=0/);
     assert.match(r.verdict, /^PARTIAL: posts are readable; attachments could NOT be downloaded/);
+    assert.match(r.verdict, /1 of 3 post lists FAILED/);
+  },
+
+  'a post list that fails is never reported as a plain GO'() {
+    const r = run({
+      ...onePdf,
+      posts: { announcement: new Error('The caller does not have permission'), material: [], coursework: onePdf.posts.announcement },
+    });
+    assert.match(r.text, /SUMMARY downloads tried=1 worked=1/);
+    assert.equal(r.verdict, 'GO, with gaps: posts are readable and 1 of 1 attachments downloaded. 1 of 3 post lists FAILED (see LIST lines).');
+    const empty = run({ courses: [course], posts: { announcement: [], material: new Error('denied'), coursework: [] }, files: {} });
+    assert.equal(empty.verdict, 'UNCLEAR: the post lists that could be read are empty. 1 of 3 post lists FAILED (see LIST lines).');
+    const none = run({ courses: [course], posts: { announcement: new Error('x'), material: new Error('x'), coursework: new Error('x') }, files: {} });
+    assert.match(none.verdict, /^NO-GO: classes are listed but no post list could be read/);
+  },
+
+  'each class is reported under its own CLASS line'() {
+    const r = run({
+      courses: [course, { id: '222', name: 'Other Class', courseState: 'ACTIVE', ownerId: '901' }],
+      postsByCourse: {
+        111: onePdf.posts,
+        222: { announcement: new Error('denied'), material: new Error('denied'), coursework: new Error('denied') },
+      },
+      files: onePdf.files,
+    });
+    const at = (re) => r.lines.findIndex((l) => re.test(l));
+    assert.ok(at(/^CLASS 1 "Sample Class"/) < at(/^LIST announcement ok: 1/));
+    assert.ok(at(/^LIST coursework ok: 0/) < at(/^CLASS 2 "Other Class"/));
+    assert.ok(at(/^CLASS 2 "Other Class"/) < at(/^LIST announcement FAILED/));
+    assert.match(r.verdict, /^GO, with gaps: .* 3 of 6 post lists FAILED/);
+  },
+
+  'a failed export is a gap, not a GO'() {
+    const r = run({
+      courses: [course],
+      posts: { announcement: [post('a1', '2026-01-05T10:00:00Z', { text: 'Two', materials: [file('f1', 'Flyer.pdf'), file('d1', 'Doc')] })], material: [], coursework: [] },
+      files: { f1: { name: 'Flyer.pdf', mimeType: PDF, size: '10' }, d1: { name: 'Doc', mimeType: DOC, exportFails: true } },
+    });
+    assert.match(r.text, /GET "Doc" \(export to PDF\) http=403 reason=cannotExportFile/);
+    assert.equal(r.verdict, 'GO, with gaps: posts are readable and 1 of 2 attachments downloaded.');
   },
 
   'large files are sampled, folders are skipped, shortcuts are followed once'() {
@@ -212,34 +326,123 @@ const tests = {
     assert.match(r.verdict, /^GO: posts are readable and attachments download\./);
   },
 
-  'a missing permission is reported, not fatal'() {
-    const r = run({
-      requireAllScopes: () => { throw new Error('Missing scopes: drive.readonly'); },
-      courses: [course], posts: { announcement: [post('a1', '2026-01-05T10:00:00Z', { text: 'Hello there' })], material: [], coursework: [] }, files: {},
+  'files that cannot be fetched do not use up the download slots'() {
+    const kinds = ['folder', 'form', 'site', 'map'];
+    const materials = [];
+    const files = {};
+    kinds.forEach((kind, i) => {
+      materials.push(file('n' + i, 'native' + i));
+      files['n' + i] = { name: 'native' + i, mimeType: 'application/vnd.google-apps.' + kind };
     });
-    assert.match(r.text, /SCOPES PROBLEM: Missing scopes: drive\.readonly/);
-    assert.match(r.verdict, /^PARTIAL: posts are readable; no file attachments were found/);
+    for (let i = 0; i < 6; i++) {
+      materials.push(file('p' + i, 'doc' + i + '.pdf'));
+      files['p' + i] = { name: 'doc' + i + '.pdf', mimeType: PDF, size: '10' };
+    }
+    const r = run({ courses: [course], posts: { announcement: [post('a1', '2026-01-05T10:00:00Z', { text: 'Mixed', materials })], material: [], coursework: [] }, files });
+    assert.match(r.text, /SUMMARY downloads tried=4 worked=4/);
+    assert.match(r.verdict, /^GO: /);
+    const foldersOnly = run({
+      courses: [course],
+      posts: { announcement: [post('a1', '2026-01-05T10:00:00Z', { text: 'Photos', materials: [file('n0', 'Photos')] })], material: [], coursework: [] },
+      files: { n0: files.n0 },
+    });
+    assert.match(foldersOnly.verdict, /^PARTIAL: posts are readable; no attachment could be tested for download \(see FILE and GET lines\)/);
+  },
+
+  'a permission left unticked is never swallowed'() {
+    const granted = manifest.oauthScopes.filter((scope) => !scope.endsWith('/drive.readonly'));
+    // Google's call ends the run: the error is passed on (that is what makes Google ask again),
+    // nothing is read, and the log already says why and what to do.
+    const ended = run({ ...onePdf, granted, requireAllScopes: () => { throw new Error('Authorization is required'); } });
+    assert.match(String(ended.thrown), /Authorization is required/);
+    assert.equal(ended.lines[2], 'SCOPES MISSING: drive.readonly');
+    assert.match(ended.lines[3], /^NEXT: if Google asks for permission again now, tick every box/);
+    assert.equal(ended.lines.length, 4);
+    assert.equal(ended.calls.length + ended.fetches.length, 0);
+    // Google's call passes although the list says otherwise: go on, but say so in the verdict.
+    const doubt = run({ ...onePdf, granted });
+    assert.match(doubt.text, /SCOPES unclear: Google let the run continue although the granted list lacks drive\.readonly/);
+    assert.match(doubt.verdict, /^GO: .* CAUTION: the granted list lacks drive\.readonly/);
+    // No such call in this runtime: the list decides, and the report is complete.
+    const stopped = run({ ...onePdf, granted, requireAllScopes: null });
+    assert.match(stopped.verdict, /^STOPPED: not every permission was granted/);
+    assert.match(stopped.lines.at(-2), /^RESULT STOPPED: /);
+    assert.equal(stopped.lines.at(-1), '----- to here -----');
+    assert.equal(stopped.calls.length + stopped.fetches.length, 0);
+  },
+
+  'a grant list that cannot be read does not block the run'() {
+    for (const granted of [null, [], ['openid']]) {
+      const r = run({ ...onePdf, granted });
+      assert.match(r.text, /SCOPES ok \(requireAllScopes passed; the granted list could not be read\)/);
+      assert.equal(r.verdict, 'GO: posts are readable and attachments download.');
+    }
+    const neither = run({ ...onePdf, granted: null, requireAllScopes: null });
+    assert.match(neither.text, /SCOPES not checked \(this runtime cannot report them\)/);
+    assert.equal(neither.verdict, 'GO: posts are readable and attachments download.');
+    const ended = run({ ...onePdf, granted: null, requireAllScopes: () => { throw new Error('Authorization is required'); } });
+    assert.match(String(ended.thrown), /Authorization is required/);
+    assert.equal(ended.calls.length, 0);
+  },
+
+  'the script and the manifest ask for the same permissions and services'() {
+    const sandbox = {};
+    vm.createContext(sandbox);
+    vm.runInContext(code, sandbox);
+    assert.deepEqual([...vm.runInContext('SCOPES', sandbox)], manifest.oauthScopes);
+    assert.deepEqual(manifest.oauthScopes, [
+      'https://www.googleapis.com/auth/classroom.courses.readonly',
+      'https://www.googleapis.com/auth/classroom.announcements.readonly',
+      'https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly',
+      'https://www.googleapis.com/auth/classroom.coursework.me.readonly',
+      'https://www.googleapis.com/auth/drive.readonly',
+      'https://www.googleapis.com/auth/script.external_request',
+    ]);
+    assert.deepEqual(manifest.dependencies.enabledAdvancedServices, [
+      { userSymbol: 'Classroom', version: 'v1', serviceId: 'classroom' },
+      { userSymbol: 'Drive', version: 'v3', serviceId: 'drive' },
+    ]);
+    assert.equal(manifest.runtimeVersion, 'V8');
+  },
+
+  'a crash still ends with a RESULT line and the end marker'() {
+    const bad = post('a1', '2026-01-05T10:00:00Z', { text: 'x' });
+    Object.defineProperty(bad, 'materials', { get() { throw new Error('boom'); } });
+    const r = run({ courses: [course], posts: { announcement: [bad], material: [], coursework: [] }, files: {} });
+    assert.match(r.verdict, /^ERROR: the probe itself failed: boom/);
+    assert.match(r.lines.at(-2), /^RESULT ERROR: /);
+    assert.equal(r.lines.at(-1), '----- to here -----');
+    // A details reply that is not JSON costs one FILE line, not the run.
+    const html = run({ ...onePdf, files: { f1: { body: '<html>Sorry</html>' } } });
+    assert.match(html.text, /FILE id=f1 FAILED: /);
+    assert.match(html.verdict, /^PARTIAL: /);
+  },
+
+  'a long class stays short enough to copy'() {
+    const many = (kind) => Array.from({ length: 20 }, (_, i) => post(kind + i, '2026-01-05T10:00:00Z', {
+      text: 'Post ' + i, title: 'Post ' + i, materials: Array.from({ length: 20 }, (_, j) => ({ link: { url: 'https://example.org/' + j, title: 'L' + j } })),
+    }));
+    const posts = { announcement: many('a'), material: many('m'), coursework: many('w') };
+    const r = run({ courses: [course, { ...course, id: '222' }], postsByCourse: { 111: posts, 222: posts }, files: {}, morePosts: true });
+    assert.match(r.text, /LIST announcement ok: 20 \(more exist\)/);
+    assert.match(r.text, /SUMMARY classes=2 announcements=40 materials=40 coursework=40 listsOk=6 listErrors=0/);
+    assert.match(r.text, /SUMMARY posts counted but not printed=115 \(limit of 120 detail lines\)/);
+    assert.ok(r.lines.length <= 150, 'report has ' + r.lines.length + ' lines');
+  },
+
+  'response headers are found whatever their capitalisation'() {
+    for (const headerName of ['Content-Type', 'content-type', 'Content-type']) {
+      const r = run({ ...onePdf, headerName });
+      assert.match(r.text, /GET "Flyer\.pdf" \(download\) http=200 bytes=4096 as=application\/pdf/);
+    }
   },
 
   'post text can be left out of the report'() {
-    const sandboxed = code.replace('var SHOW_TEXT = true;', 'var SHOW_TEXT = false;');
-    assert.notEqual(sandboxed, code);
-    const lines = [];
-    const sandbox = {
-      console: { log: (l) => lines.push(String(l)) },
-      ScriptApp: { AuthMode: { FULL: 1 }, getOAuthToken: () => 't', requireAllScopes() {} },
-      UrlFetchApp: { fetch() { throw new Error('not expected'); } },
-      Classroom: { Courses: {
-        list: () => ({ courses: [course] }),
-        Announcements: { list: () => ({ announcements: [post('a1', '2026-01-05T10:00:00Z', { text: 'PRIVATE WORDS' })] }) },
-        CourseWorkMaterials: { list: () => ({}) },
-        CourseWork: { list: () => ({}) },
-      } },
-    };
-    vm.createContext(sandbox);
-    vm.runInContext(sandboxed, sandbox);
-    vm.runInContext('probe()', sandbox);
-    assert.ok(!lines.join('\n').includes('PRIVATE WORDS'));
+    const withoutText = code.replace('var SHOW_TEXT = true;', 'var SHOW_TEXT = false;');
+    assert.notEqual(withoutText, code);
+    const world = { courses: [course], posts: { announcement: [post('a1', '2026-01-05T10:00:00Z', { text: 'PRIVATE WORDS' })], material: [], coursework: [] }, files: {} };
+    assert.ok(run(world).text.includes('PRIVATE WORDS'));
+    assert.ok(!run(world, withoutText).text.includes('PRIVATE WORDS'));
   },
 };
 
