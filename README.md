@@ -26,23 +26,31 @@ zone. Otherwise the skill asks.
 
 Written, and not yet run against a real class.
 
-From 1 February 2027 Google's terms require an AI tool to reach Classroom and Drive
-through Google's own connectors (MCP servers), so that is the only route this
-plugin takes. Google's Drive connector is generally available. Its Classroom
-connector is in Developer Preview and needs an application to Google, and Google
-does not say whether personal accounts are admitted.
+Google's terms for AI tools, which Google says take effect on 1 February 2027,
+require an AI tool to reach Google Workspace data, Classroom and Drive included,
+through Google's own MCP servers (connectors) or its command-line tool. Only the
+MCP servers cover Classroom, so that is the only route this plugin takes. Google's
+Drive connector is generally available. Its Classroom connector is in Developer
+Preview and needs an application to Google, and Google's pages do not settle
+whether a personal account is admitted. The preview has terms of its own, among
+them limits on passing on what is built with it; the guide's step 3 lists them.
 
 - [`docs/google-connectors.md`](docs/google-connectors.md) walks through the setup:
   your own Google sign-in client, the preview application, the two connectors in
-  Claude, and which permissions to leave unticked.
+  Claude, which permissions to tick, and which tools to block.
 - **`connection-check` skill.** Ask Claude whether Classroom is connected. It tests
   the route step by step and prints a short report of what works.
 - **`class-posts` skill.** Ask Claude what the teacher posted. It lists the posts in
-  the stream and under Classwork, opens their Drive attachments, and hands each post
-  to `school-dates`. It only reads, and it reports a failed read as a failure, never
-  as a quiet week.
+  the stream and under Classwork, opens their Drive attachments, and hands what it
+  read to `school-dates`. It only reads, and it reports a failed read as a failure,
+  never as a quiet week.
 - [`docs/safeguards.md`](docs/safeguards.md) says how class content is handled and
-  what is kept, which is very little.
+  what is kept: very little by the plugin, and whatever Claude's own conversation
+  history holds until you delete it.
+
+Once the connectors are set up, add two more things to your instructions: the
+class's id, which the connection check prints, and the name of the Drive connector
+that is signed in to the class account. Then the skills do not have to ask.
 
 Without the Classroom connector the plugin still helps: `school-dates` works on a
 screenshot or a file, and with the Drive connector alone Claude can read an
@@ -58,9 +66,9 @@ attachment whose Drive link you paste.
 ## Not used: the Apps Script probe
 
 [`probe/`](probe/) is a short Google Apps Script from an earlier design, in which a
-script inside the parent's Google account would have fetched posts for Claude.
-Google's terms rule that design out from February 2027, and it was dropped. The
-probe remains as an optional one-off check you run by hand; see
+script inside the parent's Google account would have fetched posts for Claude. As
+we read Google's terms, they rule that design out from February 2027, and it was
+dropped. The probe remains as an optional one-off check you run by hand; see
 [`probe/README.md`](probe/README.md).
 
 ## Install
