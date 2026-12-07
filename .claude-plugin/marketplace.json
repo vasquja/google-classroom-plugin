@@ -1,0 +1,14 @@
+{
+  "name": "google-classroom-plugin",
+  "description": "Plugins that keep school dates from being missed.",
+  "owner": {
+    "name": "vasquja"
+  },
+  "plugins": [
+    {
+      "name": "classroom-calendar",
+      "source": "./plugins/classroom-calendar",
+      "description": "Turn a child's school posts, flyers and newsletters into family-calendar entries and to-dos."
+    }
+  ]
+}

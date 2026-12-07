@@ -1,0 +1,16 @@
+{
+  "name": "classroom-calendar",
+  "version": "0.1.0",
+  "description": "Turn a child's school posts, flyers and newsletters into family-calendar entries and to-dos.",
+  "author": {
+    "name": "vasquja",
+    "url": "https://github.com/vasquja"
+  },
+  "repository": "https://github.com/vasquja/google-classroom-plugin",
+  "keywords": [
+    "school",
+    "calendar",
+    "google-classroom",
+    "family"
+  ]
+}
