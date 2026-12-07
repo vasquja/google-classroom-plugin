@@ -44,6 +44,12 @@ it a second time and check that both readings agree. If the header gives no year
 take the year in which those dates fall on those weekdays, nearest the day the
 source was written.
 
+A text version of a PDF or an image that a tool hands you (a file connector's
+"read", for example) has lost the layout of tables and calendars. Take no date from
+a grid in such a text. A plain list in which every line carries its own date is not
+a grid. Look at the pages themselves if you can open the file, or ask for a
+screenshot.
+
 Note the day the source was written or posted, in the family's time zone. If it
 shows none, use the day it was shared and say that the dates rest on that.
 

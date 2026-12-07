@@ -1,9 +1,25 @@
 # Classroom reader probe
 
-A one-time check, about 20 minutes at a computer. It answers whether the Google
-account that is enrolled in a class can read that class's posts, and download their
-attachments, from Google Apps Script. Everything later in this project depends on
-the answer, so run it before anything else is built.
+An optional one-time check, about 20 minutes at a computer. It answers whether the
+Google account that is enrolled in a class may read that class's posts, and download
+their attachments, through Google's programming interfaces at all: whether the
+school lets an outside account in, where the teachers post, and whether the
+attachments can be downloaded.
+
+Nothing in this project depends on it any more. It was written for a design in
+which a script like this one would fetch posts for Claude. As we read Google's
+[terms for AI tools](https://workspace.google.com/terms/ai-tools), they rule that
+design out; Google's developer pages say the terms take effect on 1 February 2027.
+The plugin now reads the class through Google's own connectors; see
+[`docs/google-connectors.md`](../docs/google-connectors.md). Run the probe only if
+you want an early answer about the school's side, for example while you wait for
+Google's preview.
+
+Run it by hand, once, and read the report yourself with the table below. A script
+that a person starts is not an AI tool reaching Google, as we read Google's terms.
+A script that Claude starts, or that you run again and again so that Claude can
+read the class, is the design those terms rule out. Do not connect Claude or any
+other AI tool to a script like this.
 
 The probe only reads. It changes nothing and sends nothing outside Google. The one thing
 it writes is its report, to the execution log of your own Apps Script project.
@@ -12,8 +28,9 @@ it writes is its report, to the execution log of your own Apps Script project.
 
 - Use the Google account that joined the class. If you have several Google accounts,
   open a private browser window and sign in with only that one.
-- If that account uses Google's Advanced Protection Program, stop here: Google
-  blocks personal scripts that read Drive for those accounts.
+- If that account uses Google's Advanced Protection Program, the run may be
+  refused: Google says scripts that ask for data such as documents "may be blocked"
+  for those accounts. If it is, note the wording; that is a result too.
 
 ## Steps
 
@@ -36,7 +53,7 @@ it writes is its report, to the execution log of your own Apps Script project.
    - On "Google hasn't verified this app", click **Advanced**, then
      **Go to classroom-probe (unsafe)**. The app is your own script; the warning
      appears for every personal script that asks for Classroom or Drive access.
-   - Review the list. It has six entries, worded roughly like this:
+   - Read the list. It has six entries, worded roughly like this:
      - View your Google Classroom classes
      - View announcements in Google Classroom
      - See all classwork materials for your Google Classroom classes
@@ -48,12 +65,13 @@ it writes is its report, to the execution log of your own Apps Script project.
      Drive; it contacts nothing else. Tick **Select all**, or every box, if boxes
      are shown, then **Continue** or **Allow**. With a box left unticked the
      run stops and Google asks again.
-8. When the run ends, copy the **Execution log** from the line
-   `----- copy from here -----` to the line `----- to here -----` and paste it into
-   your own Claude session. Copying more than that does no harm. The report names
-   your class and carries Google ids for the class, its posts, its files and the
-   people who posted, so never put it in an issue, a pull request or anywhere else
-   public.
+8. When the run ends, read the **Execution log** from the line
+   `----- copy from here -----` to the line `----- to here -----`; the table below
+   explains it. If you want help reading it, set `SHOW_TEXT` to `false` at the top
+   of `Code.gs`, run again, and paste that part of the log into your own Claude
+   session. The report names your class and carries Google ids for the class, its
+   posts, its files and the people who posted, so never put it in an issue, a pull
+   request or anywhere else public.
 
 If Google shows **"This app is blocked"** with no Advanced link, or anything else
 that does not match these steps, note the exact wording. That is a result too.
@@ -77,7 +95,7 @@ The line that starts with `RESULT` is the verdict.
 
 | `RESULT` | Meaning |
 | --- | --- |
-| `GO` | Posts are readable and attachments download. The reader can be built. |
+| `GO` | Posts are readable and attachments download through Google's ordinary interfaces. The school lets an outside account in. Google's connectors add rules of their own; see Known limits in the setup guide. |
 | `GO, with gaps` | Posts are readable; some attachments did not download, or one kind of post could not be listed. The `GET` and `LIST` lines say which and why. |
 | `PARTIAL` | Posts are readable, attachments are not (or there were none to test). Posts can still be listed with links to open by hand. |
 | `UNCLEAR` | The class is visible but no posts were found in it. |
@@ -92,8 +110,7 @@ Other lines worth a look:
   120 `POST` and `ATTACH` lines are printed; every post is still counted in
   `SUMMARY`.
 - `SUMMARY file types` shows what the attachments are: PDFs, photos, Google Docs.
-- `SUMMARY posters` lists the Google user ids that posted, which later become the
-  list of trusted teachers.
+- `SUMMARY posters` lists the Google user ids that posted.
 - `SUMMARY report lines above this one` is the number of lines the report had up to
   that point. If your copy has fewer, part of it was cut off.
 
@@ -108,3 +125,7 @@ of the run for some days. To remove both, delete the project at script.google.co
 then open <https://myaccount.google.com/connections> (your Google Account's
 third-party apps and services), choose `classroom-probe`, and select **See
 details**, then **Remove access**.
+
+Delete the copied report too, and any conversation you pasted it into. Google's
+terms for AI tools say that data fetched by a tool like this may not be kept once
+its access is removed, and may not be used to train AI models.

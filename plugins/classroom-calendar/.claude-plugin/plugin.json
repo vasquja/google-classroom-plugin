@@ -1,7 +1,7 @@
 {
   "name": "classroom-calendar",
-  "version": "0.1.0",
-  "description": "Turn a child's school posts, flyers and newsletters into family-calendar entries and to-dos.",
+  "version": "0.2.0",
+  "description": "Read a child's school posts, flyers and newsletters and turn them into family-calendar entries and to-dos.",
   "author": {
     "name": "vasquja",
     "url": "https://github.com/vasquja"
